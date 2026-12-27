@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>안부 확인 시뮬레이터</title>
+<style>
+:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#eef3f4;--card:#fff;--ink:#17303a;--sub:#55707a;--line:#cbd9dd;--ok:#1d7a5f;--warn:#956000;--bad:#b3293b}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#0f1c22;--card:#172a32;--ink:#e6f0f2;--sub:#9db5bd;--line:#2c454f;--ok:#57c7a2;--warn:#e8b04b;--bad:#ff7d8b}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#0f1c22;--card:#172a32;--ink:#e6f0f2;--sub:#9db5bd;--line:#2c454f;--ok:#57c7a2;--warn:#e8b04b;--bad:#ff7d8b}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;line-height:1.6}
+main{max-width:34rem;margin:auto;padding:1.25rem}
+h1{font-size:1.3rem}h2{font-size:1rem;margin-top:1.75rem}
+#state{background:var(--card);border-left:.6rem solid var(--c);border-radius:.5rem;padding:1.25rem}
+#title{font-size:1.6rem;font-weight:700;color:var(--c)}
+#time{font-size:2.4rem;font-variant-numeric:tabular-nums}
+.sub{color:var(--sub);font-size:.9rem}
+.row{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.75rem}
+button,select{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:.5rem;padding:.6rem .9rem}
+button{cursor:pointer}input{font:inherit;width:5rem;padding:.3rem;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:.4rem}label{display:block}.scroll{overflow-x:auto}table{border-collapse:collapse;font-size:.85rem;white-space:nowrap}td,th{border:1px solid var(--line);padding:.3rem .5rem}#stop{background:var(--bad);color:var(--bg);font-weight:700}[hidden]{display:none!important}#stop:disabled{opacity:.4;cursor:default}button[aria-pressed="true"]{border:2px solid var(--ink);font-weight:700}
+#ok{width:100%;background:var(--ink);color:var(--bg);font-weight:700}
+ul{list-style:none;padding:0}li{border-bottom:1px solid var(--line);padding:.4rem 0;font-size:.9rem}
+</style>
+</head>
+<body>
+<main>
+<h1>안부 확인 시뮬레이터</h1>
+<p class="sub">연습용입니다. 실제 알림이나 신고는 전송되지 않습니다. 소리 크기를 먼저 확인하세요.</p>
+<section id="state">
+<div id="title" role="status">대기 중</div>
+<div class="sub" id="desc">상황을 고르면 실험이 시작됩니다.</div>
+<div class="row"><button id="ok" hidden>괜찮아요</button><button id="stop" disabled>경보 끄기</button></div>
+<ul id="log"></ul>
+</section>
+<h2>판단 기준</h2>
+<label>급격한 움직임 기준 <input id="th" type="number" value="2.5" min="1" max="8" step="0.1"> g 이상</label>
+<label>충격 후 움직임 없음 <input id="still" type="number" value="30" min="1"> 초</label>
+<label>낙상 확인 응답 대기 <input id="fwait" type="number" value="30" min="1"> 초</label>
+<label>비활동 판단 시간 <input id="limit" type="number" value="12" min="1"> 시간</label>
+<label>비활동 확인 응답 대기 <input id="wait" type="number" value="60" min="1"> 분</label>
+<h2>상황 실험</h2>
+<div class="row" id="list"></div>
+<p class="sub">직접 설정: 충격 <input id="cg" type="number" value="3" step="0.1" min="0"> g, 충격 후 <input id="cm" type="number" placeholder="없음" min="0"> 초에 다시 움직임, 이후 무활동 <input id="cq" type="number" value="15" min="0"> 시간</p>
+<h2>실험 기록</h2>
+<p id="sum"></p>
+<div class="scroll"><table id="tbl"></table></div>
+<div class="row"><button id="ppt">슬라이드 파일(.pptx) 받기</button><button id="copy">표 복사</button><button id="clear">기록 지우기</button></div>
+<p class="sub" id="note"></p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const HEAD=['번호','상황','판단 기준','결과','경보까지','예상과 비교'];
+let rows=[];
+try{rows=JSON.parse(localStorage.getItem('anbu-rows'))||[]}catch(e){}
+const S=[
+ {name:'평소 생활',q:8,want:false},
+ {name:'장시간 무활동',q:30,want:true},
+ {name:'낙상 후 움직임 없음',g:3.2,m:null,q:30,want:true},
+ {name:'넘어졌다 일어남',g:3,m:10,q:2,want:false},
+ {name:'외출 20시간',q:20,away:true,want:false},
+ {name:'센서 연결 끊김',q:30,off:true,want:null},
+ {name:'직접 설정',custom:true,want:null}];
+let timer,audio,siren,run=null;
+function val(id){const e=$(id),n=Number(e.value);if(e.value===''||!(n>0)){e.value=e.defaultValue}return Number(e.value)}
+function show(title,desc,color){$('title').textContent=title;$('desc').textContent=desc;$('state').style.setProperty('--c','var(--'+color+')')}
+function add(t){const li=document.createElement('li');li.textContent=t;$('log').append(li)}
+function beep(){
+ if(!audio)return;
+ const t=audio.currentTime;
+ for(let i=0;i<5;i++){
+  const o=audio.createOscillator(),v=audio.createGain(),a=t+i*.2;
+  o.type='square';o.frequency.value=2100;
+  v.gain.value=.12;o.connect(v).connect(audio.destination);o.start(a);o.stop(a+.12);
+ }
+}
+function quiet(){clearInterval(siren);siren=null;if(audio){audio.close();audio=null}$('stop').disabled=true}
+function finish(result,after){
+ const r=run;run=null;$('ok').hidden=true;
+ const alarmed=result==='보호자 경보';
+ rows.push([rows.length+1,r.s.name,r.rule,result,after||'-',r.s.want===null?'-':alarmed===r.s.want?'일치':alarmed?'오경보':result==='본인이 응답'?'본인 취소':'놓침']);
+ save();draw();
+}
+function start(s){
+ clearTimeout(timer);quiet();
+ if(run)finish('중단');
+ try{audio=new (window.AudioContext||window.webkitAudioContext)();audio.resume()}catch(e){audio=null}
+ const th=val('th'),still=val('still'),fwait=val('fwait'),limit=val('limit'),wait=val('wait');
+ if(s.custom){const m=$('cm').value;s={...s,g:Number($('cg').value),m:m===''?null:Number(m),q:Number($('cq').value)}}
+ run={s,rule:th+'g / '+still+'초 / '+limit+'시간'};
+ $('log').textContent='';$('stop').disabled=true;
+ show('실험 중',s.name,'ok');
+ const steps=[];
+ const step=(title,desc,color,fn)=>steps.push({title,desc,color,fn});
+ const alarm=after=>step('비상 경보','보호자에게 알립니다(가상).','bad',()=>{finish('보호자 경보',after);$('stop').disabled=false;beep();siren=setInterval(beep,1600)});
+ const normal=d=>step('정상',d,'ok',()=>finish('정상'));
+ let fall=false;
+ if(s.off)step('장치 점검 필요','신호가 없어 상태를 판단할 수 없습니다.','warn',()=>finish('장치 점검'));
+ else if(s.away)normal('외출 모드라 '+s.q+'시간 동안 무활동을 세지 않았어요.');
+ else{
+  if(s.g){
+   if(s.g<th)step('충격 기준 미만',s.g+'g 충격은 낙상으로 보지 않아요.','ok');
+   else if(s.m!==null&&s.m<still){step('충격 감지',s.g+'g','warn');normal(s.m+'초 뒤 다시 움직였어요.');fall=true}
+   else{fall=true;step('충격 감지',s.g+'g, '+still+'초 동안 움직임 없음','warn');step('괜찮으세요?',fwait+'초 안에 응답이 없으면 경보가 울려요.','warn','ask');alarm('충격 후 '+(still+fwait)+'초')}
+  }
+  if(!fall){
+   if(s.q>=limit+wait/60){step('괜찮으세요?',limit+'시간 동안 반응이 없어요. '+wait+'분 안에 응답해 주세요.','warn','ask');alarm(limit+'시간 '+wait+'분')}
+   else if(s.q>=limit){step('괜찮으세요?',limit+'시간 동안 반응이 없어요.','warn');normal('응답 대기 시간 안에 생활 반응이 있었어요.')}
+   else normal('무활동 '+s.q+'시간은 판단 시간보다 짧아요.');
+  }
+ }
+ const next=()=>{
+  const x=steps.shift();if(!x)return;
+  show(x.title,x.desc,x.color);add(x.title+': '+x.desc);
+  $('ok').hidden=x.fn!=='ask';
+  if(typeof x.fn==='function')x.fn();
+  if(steps.length)timer=setTimeout(next,x.fn==='ask'?6000:1500);
+ };
+ next();
+}
+$('ok').onclick=()=>{clearTimeout(timer);show('정상','본인이 괜찮다고 응답했어요.','ok');finish('본인이 응답');quiet()};
+$('stop').onclick=()=>{quiet();show('경보 꺼짐','실제 상황이라면 본인 상태를 꼭 확인하세요.','warn')};
+S.forEach(s=>{const b=document.createElement('button');b.textContent=s.name;b.onclick=()=>start(s);$('list').append(b)});
+function summary(){
+ const n=k=>rows.filter(r=>r[3]===k).length,c=k=>rows.filter(r=>r[5]===k).length;
+ return rows.length?'총 '+rows.length+'회: 보호자 경보 '+n('보호자 경보')+'회, 정상 '+n('정상')+'회, 본인 응답 '+n('본인이 응답')+'회, 장치 점검 '+n('장치 점검')+'회, 중단 '+n('중단')+'회. 오경보 '+c('오경보')+'회, 놓침 '+c('놓침')+'회.':'아직 기록이 없어요.';
+}
+function draw(){
+ $('sum').textContent=summary();
+ const t=$('tbl');t.textContent='';
+ [HEAD,...rows].forEach((r,i)=>{const tr=t.insertRow();r.forEach(v=>{const c=document.createElement(i?'td':'th');c.textContent=v;tr.append(c)})});
+}
+function save(){try{localStorage.setItem('anbu-rows',JSON.stringify(rows))}catch(e){}}
+$('clear').onclick=e=>{const b=e.target;if(b.textContent==='기록 지우기'){b.textContent='한 번 더 누르면 지워요';setTimeout(()=>b.textContent='기록 지우기',3000);return}rows=[];save();draw();b.textContent='기록 지우기'};
+$('copy').onclick=()=>navigator.clipboard.writeText([HEAD,...rows].map(r=>r.join('\t')).join('\n')).then(()=>$('note').textContent='표를 복사했어요.',()=>$('note').textContent='복사하지 못했어요. 표를 직접 선택해 주세요.');
+$('ppt').onclick=async()=>{
+ if(!rows.length){$('note').textContent='먼저 실험을 실행해 주세요.';return}
+ try{
+  const p=new PptxGenJS();p.layout='LAYOUT_WIDE';
+  const a=p.addSlide();a.addText('안부 확인 실험 요약',{x:.6,y:.6,w:12,h:1,fontSize:32,bold:true});a.addText(summary(),{x:.6,y:2,w:12,h:3,fontSize:20});
+  for(let i=0;i<rows.length;i+=10){
+   const b=p.addSlide();b.addText('실험 기록',{x:.4,y:.3,w:12,h:.6,fontSize:22,bold:true});
+   b.addTable([HEAD,...rows.slice(i,i+10)].map(r=>r.map(v=>({text:String(v)}))),{x:.4,y:1.1,w:12.5,colW:[.8,2.8,3.4,1.9,2,1.6],fontSize:13,border:{pt:1,color:'888888'}});
+  }
+  const name='anbu-report.pptx';
+  await p.writeFile({fileName:name});
+  $('note').textContent='저장한 파일을 구글 드라이브에 올려 Google 슬라이드로 여세요.';
+ }catch(e){$('note').textContent='파일을 저장하지 못했어요. 잠시 뒤 다시 누르거나 "표 복사"를 이용해 주세요.'}
+};
+draw();
+</script>
+</body>
+</html>
